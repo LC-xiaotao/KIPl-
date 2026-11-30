@@ -1,0 +1,59 @@
+| SYNTHETIC validation data. NOT a K230/DDR model, measurement or vendor model.
+| TX: constant pullup 20 ohm / pulldown 30 ohm at typ, C_comp 1 pF.
+| RX: C_comp 3 pF. Clamp data is only used in static driver extraction here.
+[IBIS Ver] 4.2
+[File Name] synthetic-cmos.ibs
+[File Rev] 1.0
+[Date] 2026-11-27
+[Source] Analytical resistor/capacitor validation fixture generated for KiPI.
+[Component] SYNTHETIC_ONLY
+[Manufacturer] KiPI validation fixture
+[Package]
+R_pkg 0 0 0
+L_pkg 0 0 0
+C_pkg 0 0 0
+[Pin] signal_name model_name R_pin L_pin C_pin
+1 TX SYN_TX 0 0 0
+2 RX SYN_RX 0 0 0
+[Model] SYN_TX
+Model_type Output
+Polarity Non-Inverting
+C_comp 1pF 0.8pF 1.2pF
+[Voltage Range] 1.8V 1.65V 1.95V
+[Pullup]
+-1.8 90m 60m 120m
+0 0 0 0
+1.8 -90m -60m -120m
+3.6 -180m -120m -240m
+[Pulldown]
+-1.8 -60m -45m -90m
+0 0 0 0
+1.8 60m 45m 90m
+3.6 120m 90m 180m
+[GND Clamp]
+-1.8 -180m -180m -180m
+0 0 0 0
+1.8 0 0 0
+[POWER Clamp]
+-1.8 180m 180m 180m
+0 0 0 0
+1.8 0 0 0
+[Ramp]
+dV/dt_r 1.08/200p 0.99/250p 1.17/150p
+dV/dt_f 1.08/250p 0.99/300p 1.17/180p
+R_load = 50
+[Model] SYN_RX
+Model_type Input
+C_comp 3pF 2.5pF 3.5pF
+Vinl = 0.63V
+Vinh = 1.17V
+[Voltage Range] 1.8V 1.65V 1.95V
+[GND Clamp]
+-1.8 -180m -180m -180m
+0 0 0 0
+1.8 0 0 0
+[POWER Clamp]
+-1.8 180m 180m 180m
+0 0 0 0
+1.8 0 0 0
+[End]

@@ -33,9 +33,27 @@ def _mode(w, key) -> QRadioButton:
 def test_mode_buttons_are_last_on_the_toolbar(window):
     tb = window.findChild(QToolBar)
     widgets = [tb.widgetForAction(a) for a in tb.actions()]
-    tail = widgets[-4:]
+    tail = widgets[-5:]
     assert isinstance(tail[0], QLabel) and tail[0].text().strip() == "Mode:"
-    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise"]
+    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise", "SI"]
+
+
+def test_si_uses_main_setup_and_results_and_retains_parameters(window):
+    _mode(window, "si").setChecked(True)
+    assert window.mode == "si"
+    assert window.setup_stack.currentWidget() is window.si_panel
+    assert window.views.currentWidget() is window.si_panel.results_view
+    assert window.solve_dock.windowTitle() == "SI setup"
+    assert window.setup_bar.isHidden()
+    assert not window.si_panel.run.isEnabled()
+    window.si_panel.single.driver.setValue(37)
+    _mode(window, "noise").setChecked(True)
+    assert window.setup_stack.currentWidget() is window.noise_panel
+    assert not window.setup_bar.isHidden()
+    _mode(window, "si").setChecked(True)
+    assert window.si_panel.single.driver.value() == 37
+    assert window.si_panel.window() is window
+    assert window.si_panel.results_view.window() is window
 
 
 def test_dc_is_the_default(window):

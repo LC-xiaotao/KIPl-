@@ -1,4 +1,4 @@
-"""Single-ended SI setup, receiver waveforms and linked TDR/board views."""
+"""Single-ended SI parameters and results embedded in the main window."""
 
 from __future__ import annotations
 
@@ -8,48 +8,44 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
+from qtpy.QtCore import QSignalBlocker, Signal
 from qtpy.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+    QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from kipi.core.model.nets import is_ground_name
-from kipi.gui.worker import QtProgress, Task
 from kipi.noise.extract.capacitive import split_tracks
 from kipi.si.channel import extract_channel
 from kipi.si.solver import Settings, simulate
+from kipi.si.measurement import compare, read_measurement
+from kipi.si.measurement_panel import MeasurementPanel
+from kipi.si.loss_panel import LossPanel
 
 
-class SignalDialog(QDialog):
-    def __init__(self, snap, default_er, parent=None):
+class SignalPanel(QWidget):
+    result_changed = Signal()
+
+    def __init__(self, parent=None, *, run_task, loss_panel=None):
         super().__init__(parent)
-        self.snap, self.default_er = snap, default_er
+        self.snap, self.default_er = None, 4.3
+        self.run_task = run_task
         self.task = self.result = self.cached = self.marker = None
-        self.close_pending = False
-        self.setWindowTitle(f"单端信号完整性 · {snap.board_name}")
-        self.resize(1230, 780)
-        row = QHBoxLayout(self)
-        pane = QWidget()
-        left = QVBoxLayout(pane)
+        left = QVBoxLayout(self)
+        self.losses = loss_panel if loss_panel is not None else LossPanel(self)
+        if loss_panel is None:
+            left.addWidget(self.losses)
         form = QFormLayout()
         left.addLayout(form)
-        self.inputs = pane
-        pad_counts = Counter(p.net for p in snap.pads if p.net and p.shapes)
-        nets = {t.net for t in snap.tracks if pad_counts[t.net] >= 2}
         self.net = self._combo(form, "信号网络", "选择有走线和收发焊盘的网络。")
-        self.net.addItems(sorted(nets, key=lambda n: (is_ground_name(n), n)))
         self.ref = self._combo(form, "参考网络", "截面求解使用该网络的实际铜形状作为回流参考。")
-        refs = sorted(snap.net_names(), key=lambda n: (not is_ground_name(n), n))
-        self.ref.addItems(refs)
         self.tx = self._combo(form, "发送焊盘", "可在右侧板图上点选。")
         self.rx = self._combo(form, "接收焊盘", "可在右侧板图上点选。")
         self.pick = self._combo(form, "板图点选目标", "点击焊盘设置端口。")
         self.pick.addItems(["发送端", "接收端"])
-        stack_source = "读取/编辑的叠层" if snap.stackup.from_board or snap.stackup.edited else "使用默认叠层"
-        stack = QLabel(f"{len(snap.stackup.copper)} 个铜层，板厚 {snap.stackup.board_thickness_mm:g} mm"
-                       f"\n{stack_source}，缺省 εr = {default_er:g}")
-        stack.setWordWrap(True)
-        form.addRow("板叠层", stack)
+        self.stack_label = QLabel()
+        self.stack_label.setWordWrap(True)
+        form.addRow("板叠层", self.stack_label)
         self.volts = self._spin(form, "驱动高电平", 1.8, .001, 100., " V", "低电平为 0 V。")
         self.rise = self._spin(form, "10–90% 边沿", 200, 1., 100000., " ps", "线性上升沿的 10–90% 时间。")
         self.driver = self._spin(form, "驱动内阻", 18, 0, 10000, " Ω", "驱动器本身的串联电阻。")
@@ -71,6 +67,7 @@ class SignalDialog(QDialog):
         self.rate = self._spin(form, "眼图数据率", 1, .001, 100., " Gb/s", "每个单位间隔等于数据率的倒数。")
         self.eye_check.toggled.connect(self.rate.setEnabled)
         self.run = QPushButton("运行单端仿真")
+        self.btn_solve = self.run
         self.run.setToolTip("提取截面并计算接收波形、TDR 和所选眼图。")
         self.run.clicked.connect(self._run)
         left.addWidget(self.run)
@@ -78,21 +75,18 @@ class SignalDialog(QDialog):
         self.show_tx.setToolTip("虚线显示附加串阻后、走线入口处的电压。")
         self.show_tx.toggled.connect(self._draw_wave)
         left.addWidget(self.show_tx)
-        notes = QLabel("无损准 TEM 走线；过孔与焊盘按理想连接处理，其他支路末端开路。"
-                       "点击 TDR 曲线可查看所选路径上按首达时间估算的位置。")
+        notes = QLabel("准 TEM 走线；过孔与焊盘按理想连接处理，其他支路末端开路。"
+                       "点击 TDR 曲线按参考频率延迟估算位置；有损色散下不能唯一确定反射点。")
         notes.setWordWrap(True)
         left.addWidget(notes)
+        self.measurement = MeasurementPanel(self)
+        left.addWidget(self.measurement)
         left.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(pane)
-        scroll.setMinimumWidth(295)
-        row.addWidget(scroll)
-        right = QVBoxLayout()
-        row.addLayout(right, 1)
+        self.results_view = QWidget(self)
+        right = QVBoxLayout(self.results_view)
         self.figure = Figure(figsize=(8, 6), layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self.results_view)
         right.addWidget(self.toolbar)
         right.addWidget(self.canvas, 1)
         (self.board, self.tdr), (self.wave, self.eye) = self.figure.subplots(2, 2)
@@ -101,13 +95,11 @@ class SignalDialog(QDialog):
         right.addWidget(self.status)
         self.location = QLabel()
         right.addWidget(self.location)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        self.cancel = buttons.addButton("取消计算", QDialogButtonBox.ActionRole)
+        self.cancel = QPushButton("取消计算")
         self.cancel.setToolTip("中止当前计算，保留收发端和输入参数。")
         self.cancel.setEnabled(False)
         self.cancel.clicked.connect(self._cancel)
-        buttons.rejected.connect(self.reject)
-        right.addWidget(buttons)
+        right.addWidget(self.cancel)
         self.canvas.mpl_connect("button_press_event", self._click)
         self.net.currentIndexChanged.connect(self._net_changed)
         for control in (self.ref, self.tx, self.rx):
@@ -117,7 +109,34 @@ class SignalDialog(QDialog):
             control.valueChanged.connect(self._invalidate)
         self.series.textChanged.connect(self._invalidate)
         self.eye_check.toggled.connect(self._invalidate)
+        self.measurement.changed.connect(self._invalidate)
+        self.losses.changed.connect(self._invalidate)
         self._net_changed()
+
+    def set_board(self, snap, default_er):
+        previous = (self.net.currentText(), self.ref.currentText(),
+                    self.tx.currentData(), self.rx.currentData())
+        self.snap, self.default_er = snap, default_er
+        self.cached = None
+        counts = Counter(p.net for p in snap.pads if p.net and p.shapes)
+        nets = {t.net for t in snap.tracks if counts[t.net] >= 2}
+        with QSignalBlocker(self.net), QSignalBlocker(self.ref):
+            self.net.clear()
+            self.net.addItems(sorted(nets, key=lambda n: (is_ground_name(n), n)))
+            self.ref.clear()
+            self.ref.addItems(sorted(snap.net_names(), key=lambda n: (not is_ground_name(n), n)))
+            for control, value in zip((self.net, self.ref), previous[:2]):
+                if control.findText(value) >= 0:
+                    control.setCurrentText(value)
+        source = "读取/编辑的叠层" if snap.stackup.from_board or snap.stackup.edited else "使用默认叠层"
+        self.stack_label.setText(f"{len(snap.stackup.copper)} 个铜层，板厚 "
+                                 f"{snap.stackup.board_thickness_mm:g} mm\n{source}，"
+                                 f"缺省 εr = {default_er:g}")
+        self._net_changed()
+        for control, value in zip((self.tx, self.rx), previous[2:]):
+            index = control.findData(value)
+            if index >= 0:
+                control.setCurrentIndex(index)
 
     @staticmethod
     def _combo(form, name, tip):
@@ -139,9 +158,10 @@ class SignalDialog(QDialog):
 
     def _net_changed(self):
         net = self.net.currentText()
-        self.pads = sorted((p for p in self.snap.items_on_net(net)[2] if p.shapes),
+        pads = self.snap.items_on_net(net)[2] if self.snap is not None else []
+        self.pads = sorted((p for p in pads if p.shapes),
                            key=lambda p: (p.label, p.id))
-        self.lines = [[s.a, s.b] for s in split_tracks(self.snap, net, 2.)]
+        self.lines = [[s.a, s.b] for s in split_tracks(self.snap, net, 2.)] if self.snap else []
         for combo in (self.tx, self.rx):
             combo.blockSignals(True)
             combo.clear()
@@ -153,9 +173,13 @@ class SignalDialog(QDialog):
 
     def _invalidate(self):
         self.result = self.marker = None
+        self.result_changed.emit()
+        self.measurement.clear_result()
         self.location.clear()
         problem = ""
-        if len(self.pads) < 2:
+        if self.snap is None:
+            problem = "请先打开 PCB。"
+        elif len(self.pads) < 2:
             problem = "当前板上没有同时具备走线和两个铜焊盘的网络。"
         elif self.tx.currentData() == self.rx.currentData():
             problem = "请选择两个不同的收发焊盘。"
@@ -172,7 +196,7 @@ class SignalDialog(QDialog):
         self.board.clear()
         self.board.set(title=self.net.currentText(), xlabel="X (mm)", ylabel="Y (mm)")
         self.board.set_aspect("equal", adjustable="datalim")
-        for poly in self.snap.outline:
+        for poly in self.snap.outline if self.snap else []:
             if poly.outline:
                 self.board.fill(*zip(*poly.outline), facecolor="#edf4ef", edgecolor="#acbdb2", lw=.8)
         self.board.add_collection(LineCollection(self.lines, colors="#38699b", linewidths=1.2))
@@ -213,6 +237,8 @@ class SignalDialog(QDialog):
             self.canvas.draw_idle()
 
     def _run(self):
+        if self.snap is None or self.task is not None:
+            return
         try:
             parts = self.series.text().replace("，", ",").split(",")
             values = tuple(dict.fromkeys(float(x.strip()) for x in parts))
@@ -220,64 +246,72 @@ class SignalDialog(QDialog):
                 raise ValueError("每次最多对比 12 个串阻。")
             cfg = Settings(self.volts.value(), self.rise.value(), self.driver.value(), values,
                            self.load.value() or np.inf, self.cap.value(), self.zref.value(),
-                           self.threshold.value(), self.rate.value() if self.eye_check.isChecked() else 0.)
+                           self.threshold.value(), self.rate.value() if self.eye_check.isChecked() else 0.,
+                           self.losses.settings())
             cfg.validate()
         except ValueError as e:
             self.status.setText(f"输入有误：{e}")
             return
         key = (self.net.currentText(), self.ref.currentText(), self.tx.currentData(), self.rx.currentData())
         cached = self.cached
+        measurement_path = self.measurement.path.text().strip()
+        conditions = self.measurement.conditions()
 
         def work(progress):
             channel = (cached[1] if cached and cached[0] == key else
                        extract_channel(self.snap, *key, self.default_er, progress))
-            return simulate(channel, cfg, progress)
+            result = simulate(channel, cfg, progress)
+            comparison = None
+            if measurement_path:
+                measured = read_measurement(measurement_path)
+                comparison = compare(channel, measured, conditions, progress, losses=cfg.losses)
+                comparison.metadata.update(board=self.snap.board_name, signal_net=key[0],
+                                           reference_net=key[1], tx_pad=key[2], rx_pad=key[3])
+            return result, comparison
 
         self._invalidate()
-        self.inputs.setEnabled(False)
         self.cancel.setEnabled(True)
         self.status.setText("正在提取通道…")
-        self.progress = QtProgress()
-        self.progress.sig_stage.connect(self.status.setText)
-        self.task = Task(work, self.progress, self)
-        self.task.done.connect(self._show_result)
+        self.task = self.run_task(work, self._show_result, "Single-ended SI")
+        if self.task is None:
+            self.cancel.setEnabled(False)
+            return
+        self.task.progress.sig_stage.connect(self.status.setText)
         self.task.failed.connect(self._failed)
         self.task.canceled.connect(lambda: self.status.setText("已取消。"))
         self.task.finished.connect(self._finished)
-        self.task.start()
 
     def _failed(self, message):
         self.status.setText(message.strip().splitlines()[-1])
 
     def _finished(self):
-        self.inputs.setEnabled(True)
         self.cancel.setEnabled(False)
-        self.task.deleteLater()
         self.task = None
-        if self.close_pending:
-            super().reject()
 
     def _cancel(self):
         if self.task:
-            self.progress.cancel()
+            self.task.progress.cancel()
 
-    def reject(self):
-        if self.task:
-            self.close_pending = True
-            self._cancel()
-            self.status.setText("正在取消计算…")
-            return
-        super().reject()
-
-    def _show_result(self, r):
+    def _show_result(self, output):
+        r, comparison = output
         self.result = r
+        self.measurement.show_result(comparison)
         key = (self.net.currentText(), self.ref.currentText(), self.tx.currentData(), self.rx.currentData())
         self.cached = (key, r.channel)
         self.board.add_collection(LineCollection([(s.a, s.b) for s in r.channel.route()],
                                                  colors="#00857b", linewidths=2.3))
-        self.tdr.plot(r.time_ns, r.tdr_ohm, color="#245a91")
+        if comparison is None:
+            self.tdr.plot(r.time_ns, r.tdr_ohm, color="#245a91")
+        else:
+            self.tdr.plot(comparison.time_ns, comparison.simulated_ohm, label="PCB simulation")
+            self.tdr.plot(comparison.time_ns, comparison.measured_ohm, label="Touchstone", alpha=.85)
+            c = comparison.metadata["conditions"]
+            self.tdr.axvspan(c["start_ns"], c["stop_ns"], color="grey", alpha=.1)
+            self.tdr.legend(fontsize=8)
         flight = sum(s.flight_ns for s in r.channel.route())
         self.tdr.set_xlim(0, min(r.time_ns[-1], 3 * flight + 2 * r.settings.rise_ps / 1000))
+        if comparison is not None:
+            self.tdr.set_xlim(comparison.time_ns[0], comparison.time_ns[-1])
         self._draw_wave()
         info = []
         for ohm, v in zip(r.settings.series_ohm, r.receiver_v):
@@ -289,8 +323,10 @@ class SignalDialog(QDialog):
             self.eye.plot(phase, traces.T, color="#00857b", alpha=.15, lw=.7)
             self.eye.set_title(f"PRBS7  ·  +{r.settings.series_ohm[-1]:g} Ω")
             info.append(f"0.5 UI 眼高 {opening:.3f} V")
-        self.status.setText(f"单程 {flight:.3f} ns。 " + "；".join(info) + "  " + r.eye_note)
+        self.status.setText(f"参考单程 {flight:.3f} ns。 " + "；".join(info) + "  " + r.eye_note
+                            + "\n" + r.settings.losses.description())
         self.canvas.draw_idle()
+        self.result_changed.emit()
 
     def _draw_wave(self):
         r = self.result

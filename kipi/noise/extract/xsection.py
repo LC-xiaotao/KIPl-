@@ -238,3 +238,33 @@ class Cache:
             self._d.pop(next(iter(self._d)))
         self._d[k] = res
         return res
+
+
+def solve_matrix(rects: Sequence[Rect], bands: Sequence[Band], box, conductors,
+                 fine_mm: Optional[float] = None):
+    """Maxwell C and external L matrices per mm for independently driven conductors."""
+    from scipy.sparse.linalg import splu
+    active = [r for r in rects if r.group in conductors]
+    if set(r.group for r in active) != set(conductors) or GROUND in conductors:
+        raise ValueError("Each signal conductor must have a cross-section.")
+    width = min(r.x1 - r.x0 for r in active)
+    fine = fine_mm or float(np.clip(width / 30, .001, .02))
+    coarse = max((box[1] - box[0]) / 40, 4 * fine)
+    p, t = mesh(rects, bands, box, fine, coarse)
+    order = {name: i for i, name in enumerate([*conductors, GROUND])}
+    groups = _groups(p, rects, box, 1e-6, order)
+    free, fixed = np.flatnonzero(groups < 0), np.flatnonzero(groups >= 0)
+    drive = groups[fixed, None] == np.arange(len(conductors))[None, :]
+    matrices = []
+    for vacuum in (False, True):
+        k = _stiffness(p, t, _eps(p[t, 1].mean(axis=1), bands, vacuum))
+        phi = np.zeros((len(p), len(conductors)))
+        phi[fixed] = drive
+        phi[free] = splu(k[free][:, free].tocsc()).solve(-(k[free][:, fixed] @ drive))
+        charges = k @ phi
+        c = np.array([charges[groups == i].sum(axis=0) for i in range(len(conductors))])
+        c = (c + c.T) / 2
+        if np.linalg.eigvalsh(c).min() <= 0:
+            raise ValueError("Cross-section capacitance matrix is not positive definite.")
+        matrices.append(c)
+    return matrices[0], MU0_H_PER_MM * EPS0_F_PER_MM * np.linalg.inv(matrices[1])

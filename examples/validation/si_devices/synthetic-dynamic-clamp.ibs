@@ -1,0 +1,92 @@
+| SYNTHETIC ONLY: not a DDR part, vendor model, measurement or calibration.
+| Input clamp / static ODT example for nonlinear receiver and package tests.
+[IBIS Ver] 5.0
+[File Name] synthetic-dynamic-clamp.ibs
+[File Rev] 1.0
+[Component] SYNTHETIC_DYN_RX
+[Manufacturer] KiPI analytical validation
+[Package]
+R_pkg 0.4 0.3 0.5
+L_pkg 1n 0.8n 1.2n
+C_pkg 0.5p 0.4p 0.6p
+[Pin] signal_name model_name R_pin L_pin C_pin
+A1 RX_P SYN_RX_MODE NA NA NA
+A2 RX_N SYN_RX_MODE NA NA NA
+[Model Selector] SYN_RX_MODE
+SYN_DYN_1V1 Synthetic triggered clamp receiver
+SYN_RX_1V1 High impedance input
+SYN_ODT_1V1 Static 120 ohm to each rail, 60 ohm Thevenin
+[Model] SYN_RX_1V1
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Voltage Range] 1.1 1.05 1.15
+[GND Clamp]
+-2.2 -190m -190m -190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[POWER Clamp]
+-2.2 190m 190m 190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[Model] SYN_ODT_1V1
+Model_type Terminator
+C_comp 3p 2.5p 3.5p
+[Voltage Range] 1.1 1.05 1.15
+[Rgnd] 120 100 140
+[Rpower] 120 100 140
+[GND Clamp]
+-2.2 -190m -190m -190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[POWER Clamp]
+-2.2 190m 190m 190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[Model] SYN_DYN_1V1
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Voltage Range] 1.1 1.05 1.15
+[GND Clamp]
+-2.2 -190m -190m -190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[POWER Clamp]
+-2.2 190m 190m 190m
+-0.3 0 0 0
+0 0 0 0
+2.2 0 0 0
+[Add Submodel]
+RX_PULSE Non-Driving
+[Submodel] RX_PULSE
+Submodel_type Dynamic_clamp
+[Submodel Spec]
+V_trigger_f 0.45 NA NA
+V_trigger_r 0.65 NA NA
+[GND Clamp]
+-2.2 -105m -105m -105m
+-0.1 0 0 0
+0 0 0 0
+2.2 0 0 0
+[POWER Clamp]
+-2.2 105m 105m 105m
+-0.1 0 0 0
+0 0 0 0
+2.2 0 0 0
+[GND Pulse Table]
+0 0 0 0
+40p 0 0 0
+100p 0.35 0.3 0.4
+200p 0.35 0.3 0.4
+280p 0 0 0
+[POWER Pulse Table]
+0 0 0 0
+40p 0 0 0
+100p -0.35 -0.3 -0.4
+200p -0.35 -0.3 -0.4
+280p 0 0 0
+[End]

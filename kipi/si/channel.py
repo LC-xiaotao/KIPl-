@@ -25,6 +25,9 @@ class Section:
     layer: int
     ohms: float
     flight_ns: float
+    length_mm: float = 0.
+    width_mm: float = 0.
+    thickness_mm: float = 0.
 
 
 @dataclass
@@ -123,6 +126,23 @@ def _topology(snap, net, segments, tx, rx, progress):
                 if hi - lo > 1e-6:
                     edges.append((vertex(layer, a), vertex(layer, b), Segment(a, b, layer, s.width_mm)))
 
+    # Imported line endpoints can differ by sub-micron rounding while their copper
+    # caps overlap. Join these endpoints per layer, bounded by both coordinate
+    # precision and actual trace width, so a true copper gap stays disconnected.
+    endpoint_widths = defaultdict(dict)
+    for a, b, segment in edges:
+        for key in (a, b):
+            widths = endpoint_widths[segment.layer]
+            widths[key] = max(widths.get(key, 0.), segment.width_mm)
+    for widths in endpoint_widths.values():
+        keys = list(widths)
+        points = [Point(key[1:]) for key in keys]
+        tree = STRtree(points)
+        for i, point in enumerate(points):
+            for j in tree.query(point, predicate="dwithin", distance=.001):
+                if j < i and point.distance(points[j]) < (widths[keys[i]] + widths[keys[j]]) / 2:
+                    joins.merge(keys[i], keys[j])
+
     graph = defaultdict(list)
     for i, (a, b, s) in enumerate(edges):
         a, b = joins[a], joins[b]
@@ -180,7 +200,8 @@ def extract_channel(snap, net, reference, tx, rx, default_er=4.3, progress=NULL)
         result = cache.solve(rects, bands, box)
         delay = seg.length_mm * sqrt(result.l_h_per_mm * result.c_f_per_mm) * 1e9
         xy = (seg.b, seg.a) if reverse else (seg.a, seg.b)
-        sections.append(Section(a, b, *xy, seg.layer, result.z0_ohm, delay))
+        sections.append(Section(a, b, *xy, seg.layer, result.z0_ohm, delay, seg.length_mm,
+                                seg.width_mm, snap.stackup.layer(seg.layer).thickness_mm))
         if i % 32 == 0:
             progress.fraction((i + 1) / len(edges))
     return Channel(sections, receiver)

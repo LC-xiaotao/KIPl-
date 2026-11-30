@@ -51,7 +51,7 @@ MAX_AUTO_NETS = 4
 FILE_SETTLE_MS = 800
 # Analysis modes, chosen in the toolbar: (key, label, setup dock title).
 MODES = (("dc", "DC", "PI setup"), ("ac", "AC", "AC setup"),
-         ("noise", "Noise", "Coupled Noise setup"))
+         ("noise", "Noise", "Coupled Noise setup"), ("si", "SI", "SI setup"))
 # Keyboard shortcuts (#105). The view keys work while the 3D view has the focus, so that
 # Home and letters still reach the lists and text boxes; the rest work anywhere in the
 # window. Each is named in its control's tooltip and in the user guide.
@@ -60,7 +60,7 @@ KEYS = {"open": "Ctrl+O", "reload": "F5", "save": "Ctrl+S", "screenshot": "F12",
         "results": "Ctrl+Shift+O", "stackup": "Ctrl+L", "power_tree": "Ctrl+T",
         "tolerance": "Ctrl+Shift+T", "undo": "Ctrl+Z", "redo": "Ctrl+Y",
         "help": "F1", "solve": "Ctrl+Return", "cancel": "Esc", "dc": "Ctrl+1", "ac": "Ctrl+2",
-        "noise": "Ctrl+3"}
+        "noise": "Ctrl+3", "si": "Ctrl+4"}
 
 
 def _now() -> str:
@@ -211,11 +211,14 @@ class MainWindow(QMainWindow):
         self.board_map = BoardMap(self.views)
         self.transient_plot = TransientPlot(self.views)
         self.noise_plot = NoisePlot(self.views)
+        from kipi.si.workspace import SIWorkspace
+        self.si_panel = SIWorkspace(self, run_task=self._run, on_report=self._si_report)
         self.views.addTab(self.viewer, "3D view")
         self.views.addTab(self.plot, "Impedance")
         self.views.addTab(self.board_map, "Board map")
         self.views.addTab(self.transient_plot, "Transient")
         self.views.addTab(self.noise_plot, "Waveforms")
+        self.views.addTab(self.si_panel.results_view, "SI results")
         self.setCentralWidget(self.views)
         self.viewer.on_click(self._on_click)
         self.plot.cursor_moved.connect(self._show_cursor)
@@ -302,8 +305,6 @@ class MainWindow(QMainWindow):
             "Save the 3D view, or the impedance plot if it is showing, as a PNG",
             KEYS["screenshot"])
         tb.addSeparator()
-        self.act_si = act("SI…", self.show_si, "Single-ended receiver waveforms, termination sweep and TDR")
-        self.act_si.setEnabled(False)
         self.act_open_results = act("Open results…", self.open_results, keys=KEYS["results"])
         self._set_open_results_tip()
         self.act_stackup = act("Stackup", self.show_stackup,
@@ -333,7 +334,8 @@ class MainWindow(QMainWindow):
         tips = {"dc": "DC power integrity: IR drop, current density, electro-thermal",
                 "ac": "AC power integrity: PDN impedance over frequency at probe points",
                 "noise": "Coupled Noise: a buck or boost switcher's waveforms and the noise "
-                         "it couples onto signal nets"}
+                         "it couples onto signal nets",
+                "si": "Signal integrity: receiver waveforms, termination sweep, TDR and eye diagram"}
         for key, label, _ in MODES:
             rb = QRadioButton(label, tb)
             rb.setObjectName(f"mode_{key}")
@@ -349,7 +351,7 @@ class MainWindow(QMainWindow):
         cancelled; Import and Save also wait for a board."""
         for rb in self.mode_buttons.buttons():
             rb.setEnabled(on)
-        self.act_si.setEnabled(on and self.snapshot is not None)
+        self.si_panel.setEnabled(on)
         self.setup_bar.setEnabled(on and self.snapshot is not None)
         self._show_history()
 
@@ -372,6 +374,8 @@ class MainWindow(QMainWindow):
         self.btn_cancel.setToolTip(with_keys(self.btn_cancel.toolTip(), KEYS["cancel"]))
         for panel in self._panels().values():
             panel.btn_solve.setToolTip(with_keys(panel.btn_solve.toolTip(), KEYS["solve"]))
+        for panel in (self.si_panel.single, self.si_panel.coupled, self.si_panel.ibis):
+            panel.run.setToolTip(with_keys(panel.run.toolTip(), KEYS["solve"]))
 
     def _solve_shortcut(self):
         """Press the current mode's Solve button, when it can be pressed."""
@@ -394,22 +398,30 @@ class MainWindow(QMainWindow):
         # VRMs, series links and capacitor models are shared: show the other panels' edits.
         if mode == "dc":
             self.solve_panel.reload_shared()
-        else:
+        elif mode != "si":
             self._mode_panel().reload()
+        elif self.snapshot is not None and self.si_panel.default_er != self.solve_panel.setup.ac.default_er:
+            self.si_panel.set_board(self.snapshot, self.solve_panel.setup.ac.default_er)
         self.setup_stack.setCurrentWidget(self._mode_panel())
+        self.setup_bar.setVisible(mode != "si")
         self.solve_dock.setWindowTitle(next(t for k, _, t in MODES if k == mode))
         self._set_open_results_tip()
         self._set_plot_tabs(mode)
         self._sync_pi_markers()
         self._show_coupling(front=False)      # Coupled Noise's overlay, that mode only
-        self._mode_panel()._part_selection(False)     # the part selected in this mode's lists
+        if mode != "si":
+            self._mode_panel()._part_selection(False)
+        else:
+            self.viewer.set_pi_selected(None)
         if mode == "dc":
             if self._tree:
                 self._show_group(self.solve_panel.cmb_group.currentText())
         else:
             self.viewer.clear_result()        # DC results do not apply; show the copper
             plot = self.plot if mode == "ac" else self.noise_plot
-            if plot.result is not None:
+            if mode == "si":
+                self.views.setCurrentWidget(self.si_panel.results_view)
+            elif plot.result is not None:
                 self.views.setCurrentWidget(plot)
         self.log(f"Analysis mode: {mode.upper()}")
 
@@ -420,7 +432,8 @@ class MainWindow(QMainWindow):
              "ac": "Reopen saved AC impedance results (.kipi-ac-results); load the board "
                    "first",
              "noise": "Reopen saved Coupled Noise results (.kipi-noise-results); load the "
-                      "board first"}[self.mode],
+                      "board first",
+             "si": "Choose Touchstone data for the SI measurement comparison"}[self.mode],
             KEYS["results"]))
 
     def _set_plot_tabs(self, mode: str):
@@ -428,7 +441,8 @@ class MainWindow(QMainWindow):
         transient in AC mode, the waveforms in Coupled Noise mode. QTabWidget.setTabVisible needs Qt 5.15;
         older Qt disables the tabs instead."""
         tabs = {self.plot: mode == "ac", self.board_map: mode == "ac",
-                self.transient_plot: mode == "ac", self.noise_plot: mode == "noise"}
+                self.transient_plot: mode == "ac", self.noise_plot: mode == "noise",
+                self.si_panel.results_view: mode == "si"}
         for w, shown in tabs.items():
             i = self.views.indexOf(w)
             if hasattr(self.views, "setTabVisible"):
@@ -462,13 +476,6 @@ class MainWindow(QMainWindow):
         self.stackup_window.show()
         self.stackup_window.raise_()
         self.stackup_window.activateWindow()
-
-    def show_si(self):
-        if self.snapshot is not None and not self._busy():
-            from kipi.si.dialog import SignalDialog
-            dialog = SignalDialog(self.snapshot, self.solve_panel.setup.ac.default_er, self)
-            dialog.exec()
-            dialog.deleteLater()
 
     def show_power_tree(self):
         from kipi.gui.power_tree import PowerTreeWindow
@@ -786,6 +793,7 @@ class MainWindow(QMainWindow):
         self.setup_stack = QStackedWidget(self)
         for panel in self._panels().values():
             self.setup_stack.addWidget(panel)
+        self.setup_stack.addWidget(self.si_panel)
         holder = QWidget(self)
         col = QVBoxLayout(holder)
         col.setContentsMargins(0, 0, 0, 0)
@@ -1117,7 +1125,9 @@ class MainWindow(QMainWindow):
     def save_screenshot(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save screenshot", "kipi.png", "PNG (*.png)")
         if path:
-            if self.views.currentWidget() in (self.plot, self.board_map, self.transient_plot,
+            if self.views.currentWidget() is self.si_panel.results_view:
+                self.si_panel.figure.savefig(path)
+            elif self.views.currentWidget() in (self.plot, self.board_map, self.transient_plot,
                                               self.noise_plot):
                 self.views.currentWidget().save_png(path)
             else:
@@ -1131,7 +1141,6 @@ class MainWindow(QMainWindow):
                 (prev.board_name, prev.project_dir) == (snap.board_name, snap.project_dir)
                 else None)
         self.snapshot = snap
-        self.act_si.setEnabled(not self._busy())
         self._copper_cache.clear()
         self._model_cache.clear()
         self._model_gen += 1
@@ -1148,6 +1157,7 @@ class MainWindow(QMainWindow):
         setup = self._load_setup(snap)
         self._imported_stackup = snap.stackup
         self._apply_setup_stackup(setup)
+        self.si_panel.set_board(snap, setup.ac.default_er)
         self._populate_layers()
         self._populate_nets(keep if keep is not None else setup.nets, setup)
         # The setup as loaded, with the nets ticked by default on a new board: what Save
@@ -1386,7 +1396,7 @@ class MainWindow(QMainWindow):
         receiver in Coupled Noise mode."""
         if self._closed:
             return
-        if self.snapshot is None:
+        if self.snapshot is None or self.mode == "si":
             self.viewer.set_pi_markers([])
             return
         # Both panels edit the one setup, which holds each mode's parts.
@@ -1423,12 +1433,12 @@ class MainWindow(QMainWindow):
             self.views.setCurrentWidget(self.viewer)
 
     def _panels(self):
-        """Each mode's setup panel, by mode key."""
+        """Panels sharing the PI setup file and its editing signals."""
         return {"dc": self.solve_panel, "ac": self.ac_panel, "noise": self.noise_panel}
 
     def _mode_panel(self):
         """The setup panel of the current mode."""
-        return self._panels()[self.mode]
+        return self.si_panel if self.mode == "si" else self._panels()[self.mode]
 
     def _pi_part_selected(self, kind: str, name: str, by_user: bool):
         """Mark the part selected in the current mode's setup lists in the 3D view: a VRM,
@@ -1838,8 +1848,11 @@ class MainWindow(QMainWindow):
         """In the background, ``write(path, progress)`` a report of the shown results
         (where a PDF cannot be made, as HTML), then ``on_written(path)`` and open it."""
         def work(progress):
+            from kipi.core.progress import Canceled
             try:
                 return write_report_file(lambda p: write(p, progress), path, progress), None
+            except Canceled:
+                raise
             except Exception as e:  # noqa: BLE001 - the results stand without a report
                 return None, f"{type(e).__name__}: {e}"
 
@@ -1894,6 +1907,34 @@ class MainWindow(QMainWindow):
                            self._report_path(report_name(self._results_stem(),
                                                          result.aggressor, fmt=fmt)),
                            lambda path: self.noise_panel.set_report(result, str(path)))
+
+    def _si_report(self, fmt: str):
+        captured = self.si_panel.report_input()
+        if captured is None:
+            return
+        from kipi.si.report import prepare_report, report_name, write_report
+        kind, result, context, comparison = captured
+        snap = self.snapshot
+        context = {"board": snap.board_name if snap and kind != "ibis" else "", **context}
+        assistant = self.si_panel.assistant if self.si_panel.ai_summary.isChecked() else None
+        name = report_name(self._results_stem(), kind, fmt)
+        path = (self._report_path(name) if snap is not None else
+                Path(result["metadata"]["path"]).with_name(name))
+        panel, prepared = self.si_panel.active, None
+
+        def write(destination, progress):
+            nonlocal prepared
+            if prepared is None:
+                prepared = prepare_report(kind, result, context, comparison=comparison,
+                                          assistant=assistant, progress=progress)
+            return write_report(destination, prepared, progress)
+
+        def written(destination):
+            if panel.result is result:
+                panel.status.setText(panel.status.text()+f"\n已导出报告：{destination}\n"
+                                     f"原始数据：{destination.with_suffix('.zip')}")
+
+        self._write_report("SI", write, path, written)
 
     def _open_new_report(self, path):
         """Open a report just written in the default browser."""
@@ -2114,6 +2155,7 @@ class MainWindow(QMainWindow):
         same_shape = (old is not None and thicknesses(old) == thicknesses(st)
                       and coating_thicknesses(old) == coating_thicknesses(st))
         snap.stackup = st
+        self.si_panel.set_board(snap, self.solve_panel.setup.ac.default_er)
         self.solve_panel.setup.stackup = to_setup(st) if st.edited else None
         self.log(f"Stackup: {'edited in KiPI' if st.edited else 'from KiCad'}, "
                  f"{st.board_thickness_mm:.3f} mm board"
@@ -2198,6 +2240,10 @@ class MainWindow(QMainWindow):
         self._run(work, done, "Exporting")
 
     def open_results(self):
+        if self.mode == "si":
+            if not self._busy():
+                self.si_panel.open_measurement()
+            return
         if self.snapshot is None:
             # The tables and probing need the board (pads, layers); results files hold
             # only the solution.
@@ -2427,7 +2473,7 @@ class MainWindow(QMainWindow):
             return
         # A PI Models name (or dot) selects its part in the current mode's setup (#96).
         marker = self.viewer.pi_marker_at(screen_xy)
-        if marker is not None and self._mode_panel().select_part(marker.kind,
+        if self.mode != "si" and marker is not None and self._mode_panel().select_part(marker.kind,
                                                                  marker.setup_item):
             what = (f"model {marker.setup_item} ({marker.name})" if marker.kind == "cap"
                     else marker.name)

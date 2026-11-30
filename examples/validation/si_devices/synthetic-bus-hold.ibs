@@ -1,0 +1,88 @@
+| Synthetic validation receiver. All values are invented.
+[IBIS Ver] 5.0
+[File Name] synthetic-bus-hold.ibs
+[File Rev] 1.0
+[Component] SYNTHETIC_KEEPER
+[Manufacturer] KiPI analytical validation
+[Package]
+R_pkg 0.4 0.3 0.5
+L_pkg 1n 0.8n 1.2n
+C_pkg 0.5p 0.4p 0.6p
+[Pin] signal_name model_name R_pin L_pin C_pin
+A1 RX_P KEEPER_MODE NA NA NA
+A2 RX_N KEEPER_MODE NA NA NA
+[Model Selector] KEEPER_MODE
+SYN_KEEPER Combined keeper and timed pulldown
+SYN_KEEPER_ONLY Two-sided keeper
+SYN_LATCH_ONLY Timed pulldown
+SYN_FALLBACK_RX Inactive Fall_back control
+[Model] SYN_KEEPER
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Add Submodel]
+Keeper Non-Driving
+Timed_PD All
+Drive_boost All
+[Voltage Range] 1.1 1.05 1.15
+[Model] SYN_KEEPER_ONLY
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Add Submodel]
+Keeper All
+[Voltage Range] 1.1 1.05 1.15
+[Model] SYN_LATCH_ONLY
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Add Submodel]
+Timed_PD Non-Driving
+[Voltage Range] 1.1 1.05 1.15
+[Model] SYN_FALLBACK_RX
+Model_type Input
+C_comp 3p 2.5p 3.5p
+[Add Submodel]
+Drive_boost All
+[Voltage Range] 1.1 1.05 1.15
+[Submodel] Keeper
+Submodel_type Bus_hold
+[Submodel Spec]
+V_trigger_f 0.36 NA NA
+V_trigger_r 0.74 NA NA
+[Pullup]
+-3 12m 12m 12m
+0 0 0 0
+3 -12m -12m -12m
+[Pulldown]
+-3 -9m -9m -9m
+0 0 0 0
+3 9m 9m 9m
+[Ramp]
+dV/dt_r 0.528/60p 0.504/70p 0.552/50p
+dV/dt_f 0.508/90p 0.485/100p 0.531/80p
+R_load = 1k
+[Submodel] Timed_PD
+Submodel_type Bus_hold
+[Submodel Spec]
+V_trigger_f 0.40 0.38 0.42
+V_trigger_r 0.78 0.76 0.80
+Off_delay 0.4n NA NA
+[Pulldown]
+-3 -3m -3m -3m
+0 0 0 0
+3 3m 3m 3m
+[Ramp]
+dV/dt_r 0.33/50p 0.315/60p 0.345/40p
+dV/dt_f 0.33/70p 0.315/80p 0.345/60p
+R_load = 1k
+[Submodel] Drive_boost
+Submodel_type Fall_back
+[Submodel Spec]
+V_trigger_f -2 -2 -2
+V_trigger_r 0.7 0.68 0.73
+[Pullup]
+-3 60m 60m 60m
+0 0 0 0
+3 -60m -60m -60m
+[Ramp]
+dV/dt_r 0.33/50p 0.315/60p 0.345/40p
+dV/dt_f 0.33/70p 0.315/80p 0.345/60p
+[End]

@@ -793,7 +793,7 @@ tooltip names its key. On macOS, <b>Ctrl</b> is the <b>Command</b> key.</p>
   <tr><td><b>Ctrl+T</b></td><td class="wrap">The <b>Power tree</b></td></tr>
   <tr><td><b>Ctrl+Shift+T</b></td><td class="wrap">The <a href="#tolerance">Tolerance
     window</a></td></tr>
-  <tr><td><b>Ctrl+1</b> / <b>Ctrl+2</b> / <b>Ctrl+3</b></td><td class="wrap">DC / AC / Coupled Noise mode</td></tr>
+  <tr><td><b>Ctrl+1</b> / <b>Ctrl+2</b> / <b>Ctrl+3</b> / <b>Ctrl+4</b></td><td class="wrap">DC / AC / Coupled Noise / SI mode</td></tr>
   <tr><td><b>Ctrl+Enter</b></td><td class="wrap">Solve: <b>Solve all</b> in DC mode,
     <b>Solve rail</b> in AC mode, when the button can be pressed</td></tr>
   <tr><td><b>Esc</b></td><td class="wrap"><b>Cancel</b> the running operation</td></tr>
@@ -2935,8 +2935,10 @@ version info</b>, and if you can, a board snapshot and setup file that show the 
 
 <p style="margin-top:40px;color:var(--muted);font-size:0.85em">KiPI is free software under the GNU
 GPL v3 or later. Source and issues: <a href="https://github.com/drewsum/KiPI">github.com/drewsum/KiPI</a>.</p>
-<h2 id="signal-integrity">Single-ended signal integrity (SI)</h2>
-<p>Open a board, review its stackup and select <b>SI…</b> on the toolbar. Pick a signal
+<h2 id="signal-integrity">Signal integrity (SI)</h2>
+<p>Open a board, review its stackup and select <b>SI</b> beside <b>Noise</b> on the toolbar
+(<b>Ctrl+4</b>). The setup dock holds SI parameters, and the central <b>SI results</b> tab
+shows waveforms, TDR and the eye diagram. Pick a signal
 net, its reference copper net, and separate transmitter and receiver pads using the lists
 or the board map. Source impedance and each additional series resistor are in ohms.
 Set the high voltage, 10–90% rise time, receiver resistance and capacitance, and a voltage
@@ -2955,6 +2957,393 @@ edge speed. Click the TDR curve to mark a candidate first-arrival point on the T
 path. Branch reflections and later echoes can share a time. The optional PRBS7 eye uses
 the last series resistor, a symmetric falling edge and the chosen data rate; it shows
 deterministic channel distortion. Use the figure toolbar to zoom or save the result.</p>
+<h3>Differential signals and crosstalk</h3>
+<p>In the SI setup dock, select the differential / four-port analysis. Choose the P and N
+nets, a reference net, and a near and far pad on each line. Both paths should run in the
+same direction. Set the frequency sweep and the single-ended reference resistance.
+The curves show Sdd21, Sdd11, differential-to-common Scd21, common-to-differential Sdc21,
+and NEXT/FEXT at the N near/far ports when P near is driven. All four single-ended ports
+are matched to the selected resistance. Mixed-mode references are twice that resistance
+for differential ports and half for common-mode ports.</p>
+<p>The solver extracts Maxwell capacitance matrices from the two-conductor cross-section
+field, and external inductance from the corresponding vacuum capacitance. The first
+lossless baseline has zero R and G, ideal pads and vias, and point-to-point paths only. Paths are
+sampled at common normalized-length stations. Locally parallel, longitudinally aligned
+sections use coupled matrices; other sections use independent-line approximations.
+The result reports how many sections were approximated. It omits 3D bend coupling
+and by default treats pads and vias as ideal connections. Optional losses and explicitly
+placed device models are described below.</p>
+<p>Optionally load a single-ended four-port <code>.s4p</code> or <code>.ts</code> file.
+Enter its port numbers in P near, N near, P far, N far order and record the reference
+plane/de-embedding conditions. Its sweep must cover the simulation sweep; no extrapolation
+is used. Data is reordered and renormalized to the selected resistance before mixed-mode
+conversion and complex RMSE comparison. Fixture de-embedding must already be applied to
+the file. Export <code>.s4p</code> for simulated single-ended data, or CSV for complex
+simulation/measurement curves with port definitions and model conditions. Changing
+parameters invalidates old curves; switching SI analysis types retains each result.</p>
+<h3>Broadband conductor and dielectric losses</h3>
+<p>The shared <b>启用宽带损耗</b> group enables losses for both single-ended and coupled SI.
+The default is off. Copper resistivity is in μΩ·cm at the operating temperature;
+length, width and copper thickness come from each extracted trace section. The conductor
+model solves one-dimensional diffusion through a smooth foil with one driven face.
+It includes DC resistance, the skin-effect increase in resistance and internal reactance.
+Reference-copper resistance, roughness and proximity redistribution are omitted.</p>
+<p>The dielectric uses the causal
+<a href="https://scikit-rf.readthedocs.io/en/latest/api/media/generated/skrf.media.definedAEpTandZ0.DefinedAEpTandZ0.html">Djordjevic/Svensson continuous Debye model</a>.
+The extracted capacitance is its real value at the chosen reference frequency.
+Enter an <em>effective channel</em> loss tangent and the lower/upper relaxation cutoffs;
+this implementation does not convert a laminate loss tangent using dielectric energy filling.
+The defaults (1.724 μΩ·cm, tanδ 0.02 at 1 GHz, cutoffs 1 kHz and 1 THz) are trial assumptions.
+The upper cutoff is a material-model parameter, not a guarantee of PCB model accuracy.</p>
+<p>Single-ended waveforms, TDR, measurement comparison and eyes use the same causal losses;
+the final voltage for a resistively loaded eye includes the trace's DC drop. TDR position
+markers still use nominal reference-frequency flight time, so dispersion limits localization.
+Coupled analysis overlays the lossless baseline and can display Sdd21 phase or group delay.
+Delay is the negative unwrapped phase slope; increase the sweep point count for long paths
+to avoid phase aliasing. Transmission nulls have undefined delay. CSV exports preserve
+the loss assumptions, baseline, complex spectra and simulated group delay. Material edits
+invalidate both SI results while reusing compatible geometry extraction.</p>
+<h3>Via / connector model cascade</h3>
+<p>In differential analysis, enable <b>启用过孔 / 连接器模型级联</b> and add a
+Touchstone <code>.s2p</code>, <code>.s4p</code> or <code>.ts</code> file. This device chain
+changes the simulated channel; the separate measurement group compares it with a measured channel.
+Four-port files must contain single-ended data. Map file ports into P near, N near, P far,
+N far order. Two-port files use near/far order and may be inserted on P, N, or independently
+on both paths. Independent copies do not model coupling inside the device.</p>
+<p>Positions are percentages along each selected route from near to far. Equal start/end
+positions insert a device. A nonzero interval removes both PCB paths' distributed parameters
+in that interval and substitutes the model, useful when a model already includes fanout copper.
+Single-path P/N connections only allow insertion. Overlapping replacements are rejected.
+Devices are cascaded by position, with list order breaking ties; use the up/down buttons
+to change the order of devices at the same position. Record the component and model reference
+planes explicitly. Placement is manual; it does not automatically recognize or replace a via.</p>
+<p>The solver checks the original samples for passivity (maximum S singular value at most
+1 + 10<sup>−6</sup>), reorders ports, interpolates complex S and renormalizes real reference
+impedances. Files must cover the entire sweep; no extrapolation or automatic passivity repair
+is performed. The scattering cascade includes multiple reflections. Differential time-domain
+analysis is available with the finite-band checks described below; these models do not affect
+the original single-ended waveform page. For IBIS static estimates, see the terminal settings below.</p>
+<p>M1, M2, etc. mark the manually specified reference planes on the path plot.
+<b>PCB only</b> is the complete unmodified board response, even when an interval is replaced.
+<b>PCB lossless</b> disables PCB losses while retaining device-model losses. Exported
+<code>.s4p</code> comments and CSV metadata preserve port mapping, positions, reference-plane
+notes and a SHA-256 fingerprint of the decoded model text. Board/net/terminal changes disable
+the chain and prompt rechecking its placement; entries remain available for reuse.</p>
+<p>For a synthetic test, run <code>python -m examples.validation.si_devices.make_model</code>
+from the repository. It creates <code>examples/validation/si_devices/synthetic-rlc.s4p</code>,
+an analytical series-R/L and shunt-C four-port fixture over DC–20 GHz. Insert it with equal
+start/end positions; it contains no PCB trace length. It is not a measured or vendor model.</p>
+<h3>Differential time response and PRBS7 eye</h3>
+<p>Enable <b>生成差分时域波形 / PRBS7 眼图</b>, set the incident differential swing,
+Gaussian 10–90% edge, data rate and displayed step duration. Enabling it sets the sweep
+start to zero. Use at least 33 uniformly spaced frequencies. Every inserted device must
+contain real DC data; no DC or high-frequency extrapolation is performed. For a 200 ps
+edge, choose at least about 7.6 GHz, so the Gaussian spectrum at the upper limit is no
+larger than 0.001. For example, use 0–10 GHz, 401 points, 200 ps and 2 Gb/s.</p>
+<p>By default all four single-ended ports remain matched to the selected resistance. A differential
+incident voltage Vd launches +Vd/2 on P and −Vd/2 on N. This is not a driver's open-circuit
+voltage. The step and single-bit pulse have the chosen swing; PRBS7 levels are ±swing/2.
+After solving, select <b>时域：波形与眼图</b> above the plots. It shows differential
+transmission/reflection and a one-UI pulse, receiver P/N/common-mode voltages, and a
+deterministic 127-bit PRBS7 eye. PCB-only references retain the complete board.</p>
+<p>The inverse real FFT uses a Hermitian spectrum and the specified Gaussian edge.
+Each device and the composed four-port response is checked for precursor energy before
+−6σ (plus two time samples), late energy and settling to its real DC value. Energy ratios
+are checked for every input-port column (limits 10<sup>−5</sup>); the maximum absolute
+settling error is 0.002. The safe time window is 0.4 divided by the larger of the sweep
+spacing and the largest overlapping original-device frequency interval. Interpolation and
+zero padding cannot expand this window. An unresolved tail or significant precursor blocks
+time results and explains why; valid frequency results remain usable. These are finite-band
+diagnostics, not proof of broadband causality or a stable rational macromodel.
+See <a href="https://scikit-rf.readthedocs.io/en/latest/examples/networktheory/DC%20Extrapolation%20for%20Time%20Domain%20.html">DC and uniform sampling requirements</a>
+and <a href="https://helpfiles.keysight.com/csg/N1930xB/Analyzing/Analyzing_Data_in_the_Time_Domain.html">frequency-to-time analysis concepts</a>.</p>
+<p>The eye includes periodic bit history over the settled response. Display duration only
+limits the step plot, not channel memory. Each eye is aligned to its own dominant transmitted
+Gaussian impulse; this is not clock recovery. The reported vertical opening uses the worst
+high and low samples at 0.5 UI and can be negative when closed. There is no random jitter,
+noise, equalizer, nonlinear IBIS switching/clamps, BER prediction or arbitrary circuit solver.
+Export time CSV for step/pulse samples or eye CSV for all 127 two-UI traces, with input bits,
+alignment, model identities, conditions and finite-band diagnostics in the metadata header.</p>
+<h3>Linear terminals and IBIS static estimation</h3>
+<p>Inside the time-domain settings, enable <b>驱动器与接收端接（时域）</b>.
+Choose manual R/C or <b>IBIS 静态线性估算</b>. P and N use identical single-ended
+equivalents driven complementarily. Manual settings specify source resistance, source and receiver
+shunt capacitances, an extra series resistor after the source capacitance, receiver shunt resistance
+and a resistor across the two receiver pins. Zero load resistance means no resistor, not a short.
+The swing becomes the ideal source's open-circuit differential Vpp; PRBS7 levels are ±Vpp/2.</p>
+<p>For IBIS, browse or load separate TX/RX <code>.ibs</code> paths, select models and typ/min/max.
+If no receiver model is available, enable <b>接收端使用手动电容</b> and enter an explicit
+assumed receiver capacitance; only the TX file is then used. C Comp Corner overrides the
+capacitances in Model. Total C_comp and split C_comp_* alternatives are never added together;
+when only split values are present, their sum is used with fixed supply references.
+The static reader uses pullup, pulldown, clamp tables and their reference voltages to find unloaded
+high/low levels using stable zero-current crossings within the supplied table ranges (including
+small leakage offsets outside the nominal supply rails). It averages the pullup and pulldown
+half-swing secant resistances into a constant
+source resistance; this is an approximation, not a nonlinear IBIS transient solution. Source swing
+is 2 × (VOH−VOL) for the complementary pair. Source/receiver C_comp are included; receiver clamps
+are not. Missing corner data and active I-V extrapolation are rejected. Only an exactly-off clamp
+endpoint may be continued as zero. Engineering units, descending tables and Comment Char are supported.</p>
+<p>The Gaussian edge remains user specified. <b>Ramp is recorded but not used as the source edge:</b>
+its measured transition already includes C_comp and a test load. This linear channel path does
+not use V-T switching, nonlinear clamps, package RLC, pin binding, native differential drivers,
+power-aware models or AMI. The separate nonlinear driver testbench is described below.
+External electrical submodels are rejected. Plotted voltages are incremental signals;
+the solver does not recover absolute common-mode DC bias. Do not interpret synthetic fixtures as
+the board's actual K230/DDR device models or measured calibration.
+See the <a href="https://www.ibis.org/ver7.2/ver7_2.pdf">IBIS specification</a> for model conventions.</p>
+<p>Terminal equations are solved against the complete four-port channel, including multiple
+reflections. The resulting voltage transfer is checked for finite-band precursor/tail settling.
+Voltage gain or overshoot greater than one is allowed; passivity is checked on the channel S
+parameters before loading. The time plot replaces incident/reflected waves with open-source and
+TX pin voltages. Frequency plots and <code>.s4p</code> exports remain the intrinsic channel S
+parameters. CSV metadata records effective terminals, actual swing, model names, raw-file SHA-256
+and omitted effects. Files are reread on each run. Board/port changes disable the terminals until
+they are checked and reenabled. Invalid terminal files leave valid frequency results available.</p>
+<p>Use <code>examples/validation/si_devices/synthetic-cmos.ibs</code> for a reproducible functional
+test: SYN_TX and SYN_RX at typ produce 25 Ω source resistance, 1 pF source capacitance, 3 pF receiver
+capacitance and 3.6 Vpp open-source differential swing. These are deliberately synthetic values.</p>
+<h3>Nonlinear IBIS driver testbench</h3>
+<p>Select <b>IBIS 非线性驱动器校验</b> in the main SI analysis selector. Load an IBIS file,
+optionally filter by its Model Selector, select a push-pull model and corner, and choose a test
+resistance, fixed bias and extra capacitance. This page is an isolated driver testbench:
+it does not connect the nonlinear driver to the selected PCB channel.</p>
+<p>At least two independent resistive-load waveforms are required for each edge. The solver
+uses PCHIP voltage derivatives, subtracts C_comp and clamp currents, and solves the fixture
+current equations by SVD for independent k_pullup and k_pulldown coefficients. See the
+<a href="https://ibis.org/summits/sep07a/chen.pdf">IBIS two-fixture extraction formulation</a>.
+Coefficients are not clipped or normalized to sum to one. The current diagnostic rejects
+ill-conditioned systems above 10<sup>8</sup>, relative residuals above 5%, coefficients outside
+[−0.25, 2], or endpoint state errors above 0.1. These limits are implementation diagnostics,
+not an IBIS compliance certification. Missing corner data is not replaced with typ.</p>
+<p>A Radau integrator then replays the original fixtures and solves the requested R/C test load,
+using the nonlinear I-V curves, recovered switching coefficients and voltage-dependent clamp
+I-V. The original/replayed curves, individual coefficients and user-load response appear in
+the main window. RMSE and maximum error are reported rather than hidden. CSV includes both
+edges, all fixture traces, load conditions, coefficients, source-file SHA-256 and diagnostics.</p>
+<p>Only R_fixture and V_fixture (including corner overrides) are currently supported for
+waveform recovery. Nonzero fixture inductance/capacitance or DUT parasitics are rejected.
+This isolated page excludes package parasitics; the PCB page below can include them.
+Supplies remain fixed: ISSO and Composite Current do not produce supply droop.
+Diode transit-time charge, power-aware operation and AMI remain future work. Raw I-V ranges are respected; active curves
+are never extrapolated. These results do not constitute measured board calibration.</p>
+<p>The user-supplied K230 file contains 76 models. Its <code>lp4_phy_ck_40</code> typ model
+uses 1.829 pF from C Comp Corner. Original-fixture replay RMSE is approximately 0.46–1.23 mV,
+with about 18.1 mV maximum error. The model/drive setting must match the real firmware and DDR
+mode before using channel results for design decisions. The repository does not redistribute
+that vendor file. For a reproducible synthetic test, run
+<code>python -m examples.validation.si_devices.make_switching</code>, then load
+<code>synthetic-switching.ibs</code> and choose SYN_TX / typ.</p>
+<h3>Exporting an SI report</h3>
+<p>After a single-ended, differential or IBIS fixture analysis produces a result, use
+<b>导出 SI 报告</b> in the SI setup panel. Select HTML for interactive plots or PDF for printing.
+Like the DC report, it is written beside the setup or the board and opened automatically.
+The report includes the computed metrics, selected endpoints and available waveforms. A same-name
+ZIP holds full-resolution CSV data, Touchstone for the differential frequency analysis, and the
+settings and diagnostics in JSON. Partial frequency results remain exportable when an optional
+time-domain computation fails. The report identifies the unavailable part and includes its reason.</p>
+<p>The eye diagram section includes every eye generated by that run, including the PCB-only
+reference when available. The ZIP contains all sampled traces in the corresponding
+<code>single-eye.csv</code>, <code>linear-eye.csv</code> or <code>nonlinear-eye.csv</code>.
+Enable <b>生成差分时域波形 / PRBS7 眼图</b> for a linear differential eye. To generate a nonlinear
+eye, select PRBS7, alternating clock or a custom continuous pattern and run the analysis again.</p>
+<p>For optional AI summaries, set <code>KIPI_AI_BASE_URL</code> to your Chat Completions compatible API
+base URL (including its API prefix, for example <code>http://127.0.0.1:11434/v1</code> for a compatible
+local server), and <code>KIPI_AI_MODEL</code> to a model available on that server. Set
+<code>KIPI_AI_API_KEY</code> if the server requires a bearer token. Start KiPI with those environment
+variables, then select <b>附 AI 摘要</b> before exporting. Remote endpoints use HTTPS. KiPI sends the
+calculated metrics and result-state flags. Board files, names, file paths and waveform samples stay
+out of the request. If the service fails, the report and ZIP are still written.</p>
+<h3>Nonlinear IBIS with a PCB channel</h3>
+<p>In <b>差分与串扰 / 四端口</b>, choose the P/N nets and their near/far pads, then enable
+<b>非线性 IBIS + PCB 瞬态</b>. Load the transmitter IBIS file and select
+its model and corner, or copy that selection from the linear time-domain controls.
+Set the end time, base time step, maximum cell delay, signal-copper DC resistivity,
+per-leg source series resistance, receiver capacitance, shunt resistance/bias and
+P–N differential resistance. A zero receiver resistance means disconnected.
+Run the analysis and select <b>非线性 PCB：波形与电流</b> or <b>非线性 PCB：码型眼图</b>
+in the result view. All controls and plots stay in the main SI workspace beside Noise.</p>
+<p>This engine couples nonlinear IBIS currents and C_comp directly to the extracted PCB
+LC network, signal-copper DC resistance and manual receiver R/C. It starts from a
+nonlinear DC operating point and uses sparse modified nodal analysis, trapezoidal time
+integration and a damped two- or four-port Newton solve at every step. P rises while N falls;
+the reverse option swaps those edges. The original V-T timing is retained, so the end
+time must extend beyond the model's transition. Source C_comp is before the added series
+resistor. Optional package R/L sits between die and package pin, with package C at the pin;
+the external series resistor sits between the TX package pin and PCB. The displayed
+die, package, PCB and receiver voltages are absolute voltages, including
+the DC bias. The current plot shows the first PCB series-branch currents and transmitter
+die clamp currents; the branch currents exclude the near-end shunt-capacitance current.</p>
+<p>The solver repeats the calculation with half the time step and half the maximum cell
+delay. The maximum discrepancy across die/package/PCB voltage traces must be no larger than
+max(2 mV, 0.5% VDD). It returns the finer result with both grids and their discrepancy.
+This is a numerical consistency diagnostic, not a rigorous error bound or measured-board
+calibration. Singular DC points, missing V-T data, unsupported model structures,
+active I-V range violations or failed refinement produce an inline error. Valid frequency
+results remain available if only the nonlinear solve fails.</p>
+<p><b>Package and receiver:</b> enable the TX/RX package groups and explicitly select the
+Component and distinct P/N pins. The selected model must match each pin's model or Model
+Selector. Individual pin R/L/C overrides take precedence; NA falls back to the corresponding
+Package corner. Advanced Package Model declarations are rejected instead of being replaced
+by uncoupled lumped values. See the <a href="https://ibis.org/ver5.0/ver5_0.pdf">IBIS 5.0
+Package and Pin definitions</a>. No package mutual coupling is included.</p>
+<p>Enable the receiver group to load Input/I/O/3-state or Terminator data. The receiver's
+C_comp replaces the manual capacitance. Only its input-state clamp tables conduct;
+I/O pullup/pulldown output tables are disabled. Terminator Rgnd/Rpower and paired Rac/Cac
+are supported at the die, while manual shunt/differential resistors remain on the PCB.
+The IBIS Terminator values remain static; the separate manual ODT group below adds
+scheduled termination. Receiver Dynamic_clamp and Bus_hold submodels are supported as described below.
+The repository's <code>synthetic-receiver.ibs</code> is explicitly synthetic, including
+its 1.1 V supply, input clamps, static ODT and package examples.</p>
+<p><b>Receiver Dynamic_clamp:</b> loading an input-state IBIS model automatically adds
+its Non-Driving/All Dynamic_clamp references. Driving-only references are recorded as
+inactive. Submodels inherit the parent's reference voltages and share its existing C_comp;
+their clamp currents add to the parent's clamp currents. A falling die-voltage crossing
+starts the GND pulse and a rising crossing starts the POWER pulse. These pulses shift
+the clamp I-V tables following <a href="https://ibis.org/ver5.0/ver5_0.pdf">IBIS 5.0 §6a</a>.
+This is distinct from entering a manual ODT schedule.</p>
+<p>Triggers are detected only at accepted time-step endpoints, never during Newton trials.
+DC uses the pulse baseline with no pre-t=0 trigger history. Pulses must return to their
+starting offset and have at least four base time steps per tabulated interval. Repeated
+crossings before a pulse finishes are rejected rather than assuming restart or pulse
+superposition. Refinement checks voltage, per-branch event counts, trigger timing
+(within two coarse steps), and submodel-current difference within max(0.1 mA, 2% peak).
+This quantized-event check is not continuous event localization or measured-board calibration.</p>
+<p>Submodel Spec NA thresholds fall back to typ with a recorded note, as specified for
+that keyword. Pulse values with interior NA are linearly interpolated between numeric
+endpoints; a missing selected-column endpoint is rejected. The current view and CSV show
+parent clamps separately from <code>rx_submodel_p_a/rx_submodel_n_a</code>; die trigger
+markers, event times and thresholds are recorded. The synthetic fixture
+<code>synthetic-dynamic-clamp.ibs</code> exercises this behavior. Dynamic receiver submodels
+require the PCB ladder pending bandwidth certification with device macromodels.</p>
+<p><b>Receiver Bus_hold:</b> the Non-Driving/All Bus_hold submodel adds its pullup or
+pulldown current according to the remembered state of each leg. The DC solve tests the
+low and high states against the two die-voltage thresholds. If both or neither qualify,
+the low-state trial voltage is compared to the threshold midpoint. Single-sided keepers
+with Off_delay start off. The timer begins at the enabling threshold crossing and an
+opposite crossing can release the keeper earlier.</p>
+<p>The keeper uses its own V-T if present for the direction. Otherwise, current weights
+transition linearly over the Ramp 20–80% time divided by 0.6. Starting a new transition uses
+the previous weights at the event time. The waveform view marks thresholds and timed releases separately.
+Refinement also checks the initial states and the event type/state sequence. Use
+<code>synthetic-bus-hold.ibs</code> for a two-sided keeper and a timed pulldown. IBIS
+Fall_back is inactive in the receiver input state, with the inactive references reported.</p>
+<p><b>Transmitter Fall_back:</b> the nonlinear PCB analysis reads Driving/All Fall_back
+references on the selected TX model. Each reference contributes one pullup or pulldown
+branch using the parent's supply reference and capacitance. The branch starts off in DC.
+On each P/N logic command, it applies the direction-dependent state transition from
+<a href="https://ibis.org/ver5.0/ver5_0.pdf">IBIS 5.0 §6a</a>. The corresponding crossing is
+detected at the TX die after a time step converges. The new current weight starts from
+the value reached at that point, so overlapping commands can reverse an in-progress ramp.
+If the branch stays on at the end of the record, its target state is reported.</p>
+<p>Select the V-T fixture contents as described by the IBIS source. The parent-only
+setting uses the supplied V-T directly to recover the parent weights. The included
+setting reconstructs auxiliary current from each measured fixture voltage, subtracts
+it from the fixture current balance, and recovers the parent weights. It needs fixture
+records starting at t=0. The child timing uses V-T for each direction that supplies it,
+or a linear current-weight transition over the Ramp 20–80% time divided by 0.6.
+The record reports command and
+threshold events and exports <code>tx_fall_back_p_a/tx_fall_back_n_a</code>. The voltage,
+event time and auxiliary current are checked on the two grids. Use the PCB ladder for
+Fall_back until additional device macromodel bandwidth checks are available.</p>
+<p><b>Submodel V-T fixtures:</b> each isolated child fixture must be resistive and characterized
+with the parent's total C_comp and fixed references. The fixture current balance uses the
+child I-V and the tabulated voltage derivative. A single-sided branch needs one observable
+fixture, while a two-sided branch needs independent fixtures. Switching weights are extracted
+separately, holding the file's time origin. The solver checks the selected corner, fixture rank,
+residual, coefficient limits and endpoint mismatch. It closes small endpoint mismatch per
+coefficient for continuous interruption. An invalid supplied waveform raises an error. A
+direction with no waveform uses Ramp. The PCB still stamps the parent's C_comp once.
+The status and diagnostics show the chosen source per direction and the fixture conditions.</p>
+<p><b>Independent P/N loads and manual ODT:</b> enable <b>N 路独立参数</b> to use separate
+N-side external series R, receiver R/C and bias; the original controls then describe P.
+Receiver IBIS C_comp still replaces both manual capacitances. In <b>动态 ODT</b>, enter
+P/N Thevenin resistances and biases and an optional P–N bridge (zero means open).
+These conductances connect at the receiver die, inside its optional package, and are
+additional to static PCB and IBIS Terminator loads. Avoid counting the same physical
+termination twice. They do not represent separate supply-current branches.</p>
+<p>The initial ODT checkbox sets the DC working point. Events such as
+<code>10:1, 30:0, 50:1</code> use absolute nanoseconds from t=0, including warmup.
+Each event starts a cubic smoothstep conductance transition of the chosen duration;
+at least four base time steps must cover it. Events must alternate states in time order,
+must not overlap and must finish inside the record. They do not automatically repeat.
+The time-varying currents and full P/N Jacobian enter the same implicit circuit solve,
+including previous-step currents in trapezoidal history. Waveform shading shows the
+on fraction; the current graph includes P/N ODT currents. If an eye samples different
+ODT fractions, its metadata and status explicitly identify mixed termination states;
+its opening is not the steady operating eye of a particular ODT mode. This is an assumed manual
+behavioral schedule, not firmware decoding or an IBIS Dynamic_clamp/Bus_hold/Fall_back
+submodel. ODT events currently require the PCB ladder: their extra bandwidth has not
+yet been certified for use with an external-device macromodel.</p>
+<p><b>Continuous records:</b> choose full PRBS7 (127 bits), alternating clock (32 bits), or
+a 4–512 bit binary record containing both levels. Configure rate, discarded warmup bits
+and optional eye reference shift. The entire circuit is integrated continuously; output
+voltage pulses are not linearly superposed. Small endpoint errors of at most 0.005 are
+closed independently in each switching coefficient before stitching repeated edges.
+Intrinsic transition overlap is rejected by default. An explicit checkbox permits additive
+coefficient-increment overlap, recording its count and maximum correction. No coefficient
+clipping or ku+kd normalization is applied. Overlap is a behavioral approximation, not a
+transistor-calibrated overclocking prediction. The eye is a finite deterministic record,
+with fixed V-T/LC-based reference delay plus user adjustment, no CDR or statistical BER,
+and no assertion that periodic steady state was reached.</p>
+<p><b>Wideband losses:</b> the default uses local DC signal-copper resistance. To use skin
+and dielectric effects, enable shared wideband losses and check the nonlinear group's
+wideband option. Positive-residue Foster terms approximate slab skin impedance; positive
+Debye quadrature terms represent dielectric relaxation. Stable passive relaxation states
+participate in the same nonlinear solve. Fits are checked through the fine-grid Nyquist
+band, within 0.1% for skin impedance and 0.01% for dielectric factor. The shared copper
+resistivity replaces the local value, so DC resistance is included once. Reference-conductor
+loss, roughness and proximity redistribution remain excluded.</p>
+<p><b>External devices:</b> enable the full-channel macromodel option to use PCB plus the
+existing Touchstone device chain in the nonlinear solve. This requires nonlinear wideband
+settings, a sweep starting at DC, at least 65 samples and sufficient source-edge bandwidth.
+<a href="https://scikit-rf.readthedocs.io/en/latest/api/generated/skrf.vectorFitting.VectorFitting.html">Vector
+fitting</a> builds a reciprocal proper rational S model; checks cover negative-real-part
+poles, all-frequency reciprocal passivity, dense singular values, fitting/DC error and
+midpoint interpolation consistency. Maximum matrix S error and midpoint discrepancy must
+not exceed 0.005; DC error must not exceed 0.00001. A reported 1e-8 contractivity margin
+handles numerical passivity boundaries. A finite coefficient-derivative energy diagnostic
+through ten times the supplied bandwidth rejects excessive out-of-band excitation.
+Failing any check preserves valid frequency results and explains why no nonlinear result
+was produced. Rational continuation outside the file's band is not additional measured
+data. The 20 GHz synthetic device chain does not pass this conservative bandwidth check
+for the supplied K230 model, although its rational fitting checks pass.</p>
+<p><b>导出非线性配置与诊断 JSON</b> remains available after a nonlinear rejection. A bandwidth
+failure report includes individual rising/falling pullup/pulldown coefficient spectra,
+original fixture-voltage derivative spectra, sample spacing, total variation, source hash
+and macro fit checks. The exact band edge is included in the finite integration grid.
+The supplied K230 example has up to about 25.4% coefficient-derivative energy beyond
+20 GHz, versus about 0.38–2.94% for the raw V-T fixtures, in a scan ending at 200 GHz.
+These are derivative-energy diagnostics, not lost output power or receiver voltage errors.
+Finite-scan percentile frequencies are not certified required device bandwidths.
+The 0.001 rejection threshold remains in force; source sampling/extraction needs further
+investigation before changing the acceptance criterion.</p>
+<p>The full-channel macromodel replaces the PCB ladder; geometry and losses are not counted
+again. Its temporal refinement keeps the checked model fixed and halves the time step.
+Its current columns are <code>channel_input_*</code>, representing near-port input currents,
+whereas the ladder uses <code>first_cell_*</code> for the first series branch. Existing linear
+PRBS/eye results retain their separate assumptions. The frequency .s4p export remains an
+intrinsic channel response under its own frequency-domain settings.</p>
+<p><b>导出非线性 PCB 瞬态 CSV</b> writes the actual die/PCB/receiver voltages, first-cell and
+clamp currents and switching coefficients, with source-file SHA-256, loading, grid,
+package, receiver, loss and macromodel diagnostics. ODT on fractions and P/N currents
+are exported as <code>odt_fraction/odt_p_a/odt_n_a</code>. The device configuration note
+is recorded as a user assumption, not automatic verification of firmware or PCB mode.
+<b>导出非线性码型眼图 CSV</b> separately
+exports phase, each measured bit and eye conditions. Changing the PCB, nets or endpoint pads disables the
+nonlinear group until the new assignment is checked.</p>
+<p>The supplied K230 PCB with <code>lp4_phy_ck_40</code> typ and an assumed 3 pF per-pin /
+100 Ω differential receiver passed a 4 ns check: the 2 ps and 1 ps grids differed by at
+most 2.02 mV. Receiver pin voltages ranged from approximately 0.208 to 0.954 V; the final
+differential voltage was approximately 0.628 V, or 0.505 V with an added 22 Ω per source
+leg. These results use a test-selected drive model and manual receiver, not a confirmed
+firmware configuration, DDR receiver model or measured-board calibration.</p>
+<p>With the official R19/R20 package enabled and shared skin/Debye loss parameters, a
+2 Gb/s PRBS7 run with 16 discarded warmup bits passed refinement: 4 ps and 2 ps grids
+differed by approximately 2.41 mV, with a 0.5 UI opening of approximately 0.782 V at the
+fixed reference delay. The receiver remained an assumed 3 pF / 100 Ω load. Supply dynamics,
+diode charge storage, complex packages, AMI, arbitrary circuits, random jitter and equalizers
+are not implemented.</p>
 </main>
 </div>
 

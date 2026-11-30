@@ -112,3 +112,17 @@ def test_mid_track_tee_kept_and_loops_reported():
     snap.invalidate_index()
     with pytest.raises(ValueError, match="闭环"):
         _topology(snap, "CLK", split_tracks(snap, "CLK", 2.), "TX.1", "RX.1", NULL)
+
+
+def test_imported_endpoint_rounding_requires_overlapping_copper():
+    snap = load(DEMO)
+    a, b = snap.tracks[:2]
+    b.start = (b.start[0] + .000544, b.start[1])
+    snap.invalidate_index()
+    edges, _ = _topology(snap, "CLK", split_tracks(snap, "CLK", 2.), "TX.1", "RX.1", NULL)
+    assert edges
+    # Even a sub-micron centreline gap must stay open if its copper does not overlap.
+    a.width_mm = b.width_mm = .0001
+    snap.invalidate_index()
+    with pytest.raises(ValueError, match="没有连续"):
+        _topology(snap, "CLK", split_tracks(snap, "CLK", 2.), "TX.1", "RX.1", NULL)

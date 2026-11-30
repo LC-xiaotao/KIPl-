@@ -18,14 +18,13 @@ class ReportOption(QWidget):
     every format picked here."""
 
     def __init__(self, what: str, on_generate: Callable[[str], None],
-                 on_format: Callable[[str], None], parent=None):
+                 on_format: Callable[[str], None], parent=None, *, label="Report", tooltip=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        self.btn = QPushButton("Report", self)
-        self._tip = (f"Write a report of the shown results ({what}) next to the board, and "
-                     "open it")
+        self.btn = QPushButton(label, self)
+        self._tip = tooltip or f"Write a report of the shown results ({what}) next to the board, and open it"
         self.cmb = QComboBox(self)
         for label, fmt, tip in FORMATS:
             self.cmb.addItem(label, fmt)

@@ -1,4 +1,4 @@
-"""Lossless distributed lines on a tree, driven by a linear 0-to-V ramp.
+"""Distributed lines on a tree, with optional causal conductor/dielectric losses.
 
 Admittances are reduced from the leaves to the source. A second propagation along
 the selected path gives the loaded receiver voltage. Units here are ohms, ns and pF.
@@ -14,6 +14,7 @@ from scipy.fft import irfft, next_fast_len, rfftfreq
 
 from kipi.core.progress import NULL
 from kipi.si.channel import Channel
+from kipi.si.losses import LOSSLESS, Foil, LossSettings, dielectric_factor, foil_impedance
 
 
 @dataclass(frozen=True)
@@ -27,8 +28,10 @@ class Settings:
     reference_ohm: float = 50.0
     threshold_v: float = 0.9
     eye_gbps: float = 0.0         # zero disables the PRBS7 eye
+    losses: LossSettings = LossSettings()
 
     def validate(self):
+        self.losses.validate()
         positive = [self.high_v, self.rise_ps, self.reference_ohm]
         nonnegative = [self.driver_ohm, self.load_pf, self.eye_gbps, *self.series_ohm]
         if (not self.series_ohm or not all(np.isfinite(x) and x > 0 for x in positive)
@@ -49,7 +52,7 @@ class Result:
     eye_note: str
 
 
-def _merge_uniform(channel):
+def _merge_uniform(channel, losses=LOSSLESS):
     """Equivalent series sections can share one propagation factor at every frequency."""
     degree = Counter(line.parent for line in channel.sections)
     incoming = {}
@@ -58,9 +61,16 @@ def _merge_uniform(channel):
         parent_index = incoming.get(line.parent)
         if parent_index is not None and degree[line.parent] == 1 and line.parent != channel.receiver:
             previous = reduced[parent_index]
-            if abs(previous.ohms - line.ohms) < 1e-9:
+            same_foil = (previous.flight_ns > 0 and line.flight_ns > 0
+                         and previous.width_mm == line.width_mm
+                         and previous.thickness_mm == line.thickness_mm
+                         and abs(previous.length_mm / previous.flight_ns
+                                 - line.length_mm / line.flight_ns) < 1e-7)
+            if (abs(previous.ohms - line.ohms) < 1e-9
+                    and (not losses.active or same_foil)):
                 reduced[parent_index] = replace(previous, child=line.child, b=line.b,
-                                                flight_ns=previous.flight_ns + line.flight_ns)
+                                                flight_ns=previous.flight_ns + line.flight_ns,
+                                                length_mm=previous.length_mm + line.length_mm)
                 incoming[line.child] = parent_index
                 continue
         incoming[line.child] = len(reduced)
@@ -68,23 +78,49 @@ def _merge_uniform(channel):
     return Channel(reduced, channel.receiver)
 
 
-def _transfer(channel, path_nodes, s, load_y):
+def _transfer(channel, path_nodes, s, load_y, losses=LOSSLESS):
     """Input admittance and Vrx/Vport. exp(-s·delay) stays bounded for Re(s) > 0."""
     branches = {channel.receiver: load_y}
     gain = 1.
+    dielectric = dielectric_factor(s * 1e9, losses) if losses.active else None
     for line in reversed(channel.sections):
         y = branches.pop(line.child, 0.)
-        p = np.exp(-s * line.flight_ns)
+        if losses.active:
+            laplace = s * 1e9
+            delay = line.flight_ns * 1e-9
+            impedance = (laplace * delay * line.ohms
+                         + foil_impedance(laplace, Foil(line.length_mm, line.width_mm,
+                                                       line.thickness_mm), losses))
+            admittance = laplace * delay / line.ohms * dielectric
+            propagation, zc = np.sqrt(impedance * admittance), np.sqrt(impedance / admittance)
+        else:
+            propagation, zc = s * line.flight_ns, line.ohms
+        p = np.exp(-propagation)
         # expm1 avoids subtracting nearly equal values for electrically short segments.
-        diff = -np.expm1(-2 * s * line.flight_ns)
+        diff = -np.expm1(-2 * propagation)
         add = 2 - diff
-        yz = y * line.ohms
+        yz = y * zc
         den = add + yz * diff
-        yin = (diff + yz * add) / (line.ohms * den)
+        yin = (diff + yz * add) / (zc * den)
         branches[line.parent] = branches.get(line.parent, 0.) + yin
         if line.child in path_nodes:
             gain = gain * (2 * p / den)
     return branches[0], gain
+
+
+def reflection(channel, freqs_hz, reference_ohm, load_ohm, progress=NULL, *, losses=LOSSLESS):
+    """Input reflection with the receiver terminated by a real resistance."""
+    losses.validate()
+    electrical = _merge_uniform(channel, losses)
+    out = np.empty(len(freqs_hz), complex)
+    for i in range(0, len(out), 128):
+        progress.check_cancel()
+        sl = slice(i, i + 128)
+        # A tiny positive real part regularizes ideal open-stub resonances.
+        s = 1e-12 + 2j * np.pi * freqs_hz[sl] * 1e-9
+        y, _ = _transfer(electrical, set(), s, 1 / load_ohm, losses)
+        out[sl] = (1 - reference_ohm * y) / (1 + reference_ohm * y)
+    return out
 
 
 def _eye(t, step, ui, delay, final_v):
@@ -117,7 +153,7 @@ def _eye(t, step, ui, delay, final_v):
 
 def simulate(channel, settings, progress=NULL):
     settings.validate()
-    electrical = _merge_uniform(channel)
+    electrical = _merge_uniform(channel, settings.losses)
     paths = {line.child for line in electrical.route()}
     times = {0: 0.}
     for line in channel.sections:
@@ -126,9 +162,12 @@ def simulate(channel, settings, progress=NULL):
             raise ValueError("提取的传播延迟或走线阻抗无效。")
         times[line.child] = times[line.parent] + line.flight_ns
     arrival = times[channel.receiver]
+    dc_resistance = sum(float(foil_impedance(0., Foil(line.length_mm, line.width_mm,
+                                                    line.thickness_mm), settings.losses).real)
+                        for line in channel.route())
     rise = settings.rise_ps / 1000. / .8
     rs = np.asarray(settings.series_ohm) + settings.driver_ohm
-    tau = max(max(rs), max(line.ohms for line in channel.sections)) * settings.load_pf * .001
+    tau = max(max(rs) + dc_resistance, max(line.ohms for line in channel.sections)) * settings.load_pf * .001
     span = max(18 * max(times.values()), 8 * rise, 12 * tau)
     dt_target = min(rise / 32., arrival / 32.)
     if settings.eye_gbps:
@@ -149,12 +188,13 @@ def simulate(channel, settings, progress=NULL):
         progress.check_cancel()
         sl = slice(i, i + 128)
         k = s[sl]
-        y, h = _transfer(electrical, paths, k, 1 / settings.load_ohm + k * settings.load_pf * .001)
+        y, h = _transfer(electrical, paths, k, 1 / settings.load_ohm + k * settings.load_pf * .001,
+                         settings.losses)
         source = settings.high_v * drive[sl] / (1 + rs[:, None] * y)
         out[:n_cases, sl] = source * h
         out[n_cases:-1, sl] = source
         ref = settings.reference_ohm
-        yt, _ = _transfer(electrical, set(), k, 1 / ref)
+        yt, _ = _transfer(electrical, set(), k, 1 / ref, settings.losses)
         out[-1, sl] = drive[sl] * (1 - ref * yt) / (1 + ref * yt)
         progress.fraction(min((i + 128) / len(s), 1.))
     frames = irfft(out, n=n, axis=-1)[:, :len(t)] * (np.exp(sigma * t) / dt)
@@ -162,6 +202,6 @@ def simulate(channel, settings, progress=NULL):
     z = np.divide(ref * (1 + rho), 1 - rho, out=np.full_like(rho, np.nan), where=(1 - rho) > 1e-7)
     eye, note = None, ""
     if settings.eye_gbps:
-        final = settings.high_v / (1 + rs[-1] / settings.load_ohm)
+        final = settings.high_v / (1 + (rs[-1] + dc_resistance) / settings.load_ohm)
         eye, note = _eye(t, frames[n_cases - 1], 1 / settings.eye_gbps, arrival, final)
     return Result(channel, settings, t, frames[:n_cases], frames[n_cases:-1], z, eye, note)
